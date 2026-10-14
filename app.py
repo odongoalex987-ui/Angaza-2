@@ -1,0 +1,735 @@
+"""ANGAZA dashboard: Explainable, Fair AI for Preventing Primary School Dropout in Uganda.
+
+Modules (sidebar drop-down): Home, Class teacher, Head teacher, District officer, National view, Model monitor.
+Run:  streamlit run app.py   (from the folder that holds the model files)
+"""
+import datetime as dt
+import html
+import os
+import re
+from urllib.parse import quote_plus
+import sqlite3
+import sys
+
+import pandas as pd
+import streamlit as st
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+os.chdir(HERE)
+from angaza_core import Angaza, _key  # noqa: E402
+
+st.set_page_config(page_title="ANGAZA", page_icon="🌅", layout="wide", initial_sidebar_state="auto")
+
+DB = "angaza.db"
+TIERS = ["Critical", "High", "Review", "Lower"]
+TIER_COLOR = {"Critical": "#B42318", "High": "#C2410C", "Review": "#A16207", "Lower": "#2F7A4D"}
+STATUSES = ["open", "in progress", "done", "approved", "not possible"]
+esc = html.escape
+
+
+def now():
+    return dt.datetime.now().isoformat(timespec="seconds")
+
+
+# ============================================================================ look & feel
+NAVY, NAVY_2, AMBER, INK, MUTED, RULE, PAPER = "#1B2440", "#26315A", "#E9A23B", "#1B2440", "#5B6478", "#E3E6EC", "#F5F6F8"
+
+LOGO = f"""<svg width="40" height="40" viewBox="0 0 40 40" aria-hidden="true">
+  <circle cx="20" cy="20" r="19" fill="none" stroke="{AMBER}" stroke-width="1.5" opacity=".55"/>
+  <path d="M9 24 A11 11 0 0 1 31 24 Z" fill="{AMBER}"/>
+  <g stroke="{AMBER}" stroke-width="2" stroke-linecap="round">
+    <line x1="20" y1="6" x2="20" y2="10"/><line x1="9.5" y1="10.5" x2="12.3" y2="13.3"/><line x1="30.5" y1="10.5" x2="27.7" y2="13.3"/>
+    <line x1="5" y1="20" x2="8.5" y2="20"/><line x1="35" y1="20" x2="31.5" y2="20"/>
+  </g>
+  <line x1="7" y1="27.5" x2="33" y2="27.5" stroke="#F4F1E8" stroke-width="1.5" stroke-linecap="round"/>
+</svg>"""
+
+st.markdown(
+    f"""
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=Source+Sans+3:wght@400;500;600;700&display=swap');
+
+html, body, [class*="css"], .stMarkdown, .stText, p, li, label, input, textarea, button {{
+  font-family: 'Source Sans 3', system-ui, sans-serif;
+}}
+.stApp {{ background: {PAPER}; color: {INK}; }}
+[data-testid="stHeader"] {{ background: transparent; }}
+.block-container {{ padding-top: 2.2rem; padding-bottom: 3rem; max-width: 1180px; }}
+h1, h2, h3, .serif {{ font-family: 'Fraunces', Georgia, serif !important; color: {INK}; letter-spacing: -0.01em; }}
+
+/* ---------- sidebar ---------- */
+[data-testid="stSidebar"] {{ background: {NAVY}; border-right: 0; }}
+[data-testid="stSidebar"] * {{ color: #E8EAF2; }}
+[data-testid="stSidebar"] label p {{ color: #AEB5CC !important; font-size: .82rem; font-weight: 600; }}
+[data-testid="stSidebar"] [data-baseweb="select"] > div,
+[data-testid="stSidebar"] input {{ background: {NAVY_2} !important; border: 1px solid #3A4675 !important; border-radius: 10px !important; }}
+[data-testid="stSidebar"] [data-baseweb="select"] span, [data-testid="stSidebar"] input {{ color: #FFFFFF !important; }}
+[data-testid="stSidebar"] svg {{ fill: #AEB5CC; }}
+[data-testid="stSidebar"] [data-baseweb="select"] div {{ background: {NAVY_2} !important; }}
+[data-testid="stSidebar"] hr {{ border-color: #33406B; }}
+.brand {{ display:flex; gap:.7rem; align-items:center; margin: .2rem 0 1.4rem; }}
+.brand .name {{ font-family:'Fraunces', serif; font-size:1.55rem; font-weight:600; color:#FFFFFF; line-height:1; }}
+.brand .tag {{ font-size:.8rem; color:#AEB5CC; margin-top:.25rem; }}
+.side-note {{ font-size:.76rem; color:#8E96B3 !important; line-height:1.45; }}
+
+/* ---------- buttons, inputs, tabs ---------- */
+.stButton > button, .stDownloadButton > button, [data-testid="stFormSubmitButton"] > button {{
+  background: {NAVY}; color: #FFFFFF; border: 0; border-radius: 10px; padding: .5rem 1.1rem; font-weight: 600;
+}}
+.stButton > button:hover, [data-testid="stFormSubmitButton"] > button:hover {{ background: {NAVY_2}; color: #FFFFFF; }}
+.stButton > button:focus-visible {{ outline: 3px solid {AMBER}; outline-offset: 2px; }}
+[data-baseweb="tab-list"] {{ gap: 1.6rem; border-bottom: 1px solid {RULE}; }}
+[data-baseweb="tab"] {{ font-weight: 600; color: {MUTED}; padding: .6rem 0; }}
+[aria-selected="true"][data-baseweb="tab"] {{ color: {INK}; }}
+[data-baseweb="tab-highlight"] {{ background: {AMBER}; height: 3px; }}
+[data-testid="stForm"] {{ background: #FFFFFF; border: 1px solid {RULE}; border-radius: 14px; padding: 1rem 1.2rem; }}
+[data-testid="stDataFrame"] {{ border: 1px solid {RULE}; border-radius: 12px; overflow: hidden; background:#FFFFFF; }}
+[data-testid="stExpander"] {{ background:#FFFFFF; border: 1px solid {RULE}; border-radius: 12px; }}
+
+/* ---------- page header ---------- */
+.page-head {{ margin: 0 0 1.4rem; }}
+.page-head .where {{ color:{MUTED}; font-size:.95rem; margin-bottom:.15rem; }}
+.page-head h1 {{ font-size: 2.2rem; font-weight: 600; margin: 0; line-height: 1.15; }}
+.page-head p {{ color:{MUTED}; max-width: 70ch; margin:.4rem 0 0; font-size:1.02rem; }}
+
+/* ---------- register summary (KPIs) ---------- */
+.tally {{ display:grid; grid-template-columns: repeat(var(--n,4), minmax(0,1fr)); background:#FFFFFF; border:1px solid {RULE};
+          border-radius:14px; margin: .2rem 0 1.4rem; }}
+.tally > div {{ padding: 1rem 1.2rem; border-left: 1px solid {RULE}; }}
+.tally > div:first-child {{ border-left: 0; }}
+.tally .n {{ font-family:'Fraunces', serif; font-size: 2.1rem; font-weight:600; line-height:1.05; }}
+.tally .l {{ color:{MUTED}; font-size:.88rem; margin-top:.2rem; }}
+@media (max-width: 760px) {{ .tally {{ grid-template-columns: repeat(2, minmax(0,1fr)); }}
+  .tally > div:nth-child(odd) {{ border-left:0; }} .tally > div:nth-child(n+3) {{ border-top:1px solid {RULE}; }} }}
+
+/* ---------- tier pill ---------- */
+.pill {{ display:inline-flex; align-items:center; gap:.4rem; font-weight:600; font-size:.85rem; padding:.18rem .6rem;
+         border-radius:999px; background:#FFFFFF; border:1px solid {RULE}; }}
+.pill i {{ width:.55rem; height:.55rem; border-radius:50%; display:inline-block; }}
+
+/* ---------- learner sheet ---------- */
+.sheet {{ background:#FFFFFF; border:1px solid {RULE}; border-radius:16px; padding:1.3rem 1.5rem 1.1rem; margin:.6rem 0 1rem; }}
+.sheet-top {{ display:flex; justify-content:space-between; align-items:flex-start; gap:1rem; flex-wrap:wrap; }}
+.sheet h2 {{ font-size:1.6rem; margin:0; font-weight:600; }}
+.sheet .meta {{ color:{MUTED}; font-size:.92rem; margin-top:.2rem; }}
+.risk-big {{ font-family:'Fraunces', serif; font-size:2.6rem; font-weight:700; line-height:1; text-align:right; }}
+.risk-big small {{ display:block; font-family:'Source Sans 3', sans-serif; font-size:.82rem; font-weight:500; color:{MUTED}; margin-top:.25rem; }}
+
+/* the dawn scale: the one bold element */
+.dawn {{ position:relative; margin: 1.3rem 0 .4rem; height: 14px; border-radius: 999px;
+         background: linear-gradient(90deg, #2F7A4D 0%, #2F7A4D 35%, #A16207 35%, #A16207 60%, #C2410C 60%, #C2410C 75%, #B42318 75%, #B42318 100%); opacity:.92; }}
+.dawn .sun {{ position:absolute; top:50%; width: 26px; height: 26px; margin-left:-13px; transform: translateY(-50%);
+              border-radius:50%; background:{AMBER}; border: 3px solid #FFFFFF; box-shadow: 0 0 0 1px {RULE}, 0 0 18px 4px rgba(233,162,59,.55); }}
+.dawn-labels {{ display:grid; grid-template-columns: 35fr 25fr 15fr 25fr; font-size:.78rem; color:{MUTED}; }}
+.dawn-labels span:nth-child(n+2) {{ padding-left:.3rem; }}
+
+.note {{ background:#FFF7E8; border:1px solid #F3D9A6; color:#6B4A0E; border-radius:12px; padding:.6rem .9rem; font-size:.92rem; margin:.6rem 0; }}
+.section-t {{ font-family:'Fraunces', serif; font-size:1.15rem; font-weight:600; margin: 1.2rem 0 .5rem; color:{INK}; }}
+.reason {{ display:grid; grid-template-columns: 1fr auto; gap:1rem; padding:.55rem 0; border-bottom:1px dashed {RULE}; }}
+.reason:last-child {{ border-bottom:0; }}
+.reason b {{ font-weight:600; }}
+.reason .imp {{ color:#B42318; font-weight:600; font-size:.9rem; white-space:nowrap; }}
+.ctx {{ color:{MUTED}; font-size:.88rem; margin-top:.35rem; }}
+
+.action {{ background:#FFFFFF; border:1px solid {RULE}; border-radius:12px; padding:.75rem 1rem; margin-bottom:.5rem; }}
+.action .t {{ font-weight:600; }}
+.action .who {{ color:{MUTED}; font-size:.86rem; margin-top:.15rem; }}
+.urgency {{ display:inline-block; background:{NAVY}; color:#FFFFFF; border-radius:10px; padding:.35rem .8rem; font-weight:600; font-size:.92rem; }}
+.urgency.up {{ background:#B42318; }}
+.sms {{ font-family:'Source Sans 3', sans-serif; background:#EEF1F6; border-radius:14px 14px 14px 4px; padding:.7rem .9rem; max-width:52ch; font-size:.92rem; }}
+
+/* ---------- home ---------- */
+.hero {{ background:{NAVY}; border-radius:22px; padding: 2.6rem 2.6rem 2.2rem; color:#FFFFFF; position:relative; overflow:hidden; }}
+.hero:before {{ content:""; position:absolute; left:-80px; bottom:-170px; width:420px; height:420px; border-radius:50%;
+                background: radial-gradient(circle, rgba(233,162,59,.55) 0%, rgba(233,162,59,.12) 45%, rgba(233,162,59,0) 70%); }}
+.hero h1 {{ color:#FFFFFF !important; font-size: clamp(2rem, 4vw, 3.1rem); font-weight:600; line-height:1.08; margin:0; position:relative; max-width: 18ch; }}
+.hero p {{ color:#D5D9E8; font-size:1.1rem; max-width: 56ch; margin: 1rem 0 0; position:relative; line-height:1.55; }}
+.hero .swahili {{ color:{AMBER}; font-size:.95rem; margin-bottom:.9rem; position:relative; }}
+.steps {{ display:grid; grid-template-columns: repeat(5, minmax(0,1fr)); gap: .9rem; margin: 1.6rem 0 1rem; }}
+.step.learn {{ border-color:{AMBER}; box-shadow: inset 0 3px 0 {AMBER}; }}
+.fair {{ background:#FFFFFF; border:1px solid {RULE}; border-left:6px solid {AMBER}; border-radius:16px; padding:1.1rem 1.4rem; margin: .6rem 0 1.2rem; }}
+.fair h3 {{ font-size:1.2rem; margin:0 0 .6rem; }}
+.fair ul {{ display:grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap:.35rem 1.6rem; margin:0; padding:0; list-style:none; }}
+.fair li {{ color:{INK}; font-size:.95rem; padding-left:1.3rem; position:relative; line-height:1.45; }}
+.fair li:before {{ content:""; position:absolute; left:0; top:.45rem; width:.6rem; height:.6rem; border-radius:50%; background:{AMBER}; }}
+.roles {{ display:grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: .9rem; margin: .4rem 0 1.4rem; }}
+a.role {{ display:block; text-decoration:none !important; background:{NAVY}; border-radius:16px; padding:1.1rem 1.2rem 1rem; color:#FFFFFF !important;
+          border:2px solid transparent; transition: border-color .15s, transform .15s; }}
+a.role:hover, a.role:focus-visible {{ border-color:{AMBER}; transform: translateY(-2px); outline:none; }}
+a.role .who {{ font-family:'Fraunces', serif; font-size:1.15rem; font-weight:600; color:#FFFFFF; }}
+a.role .what {{ color:#C9CEE0; font-size:.9rem; margin:.3rem 0 .7rem; line-height:1.45; }}
+a.role .go {{ color:{AMBER}; font-weight:600; font-size:.9rem; }}
+.chain {{ color:{MUTED}; font-size:.95rem; margin: 1.6rem 0 .2rem; }}
+.step {{ background:#FFFFFF; border:1px solid {RULE}; border-radius:16px; padding:1.1rem 1.2rem; }}
+.step .k {{ font-family:'Fraunces', serif; color:{AMBER}; font-weight:700; font-size:1.5rem; }}
+.step h3 {{ font-size:1.2rem; margin:.15rem 0 .3rem; }}
+.step p {{ color:{MUTED}; margin:0; font-size:.95rem; line-height:1.5; }}
+@media (max-width: 1000px) {{ .steps {{ grid-template-columns: repeat(2, minmax(0,1fr)); }} .roles {{ grid-template-columns: repeat(2, minmax(0,1fr)); }} }}
+@media (max-width: 760px) {{ .steps, .roles, .fair ul {{ grid-template-columns: 1fr; }} .hero {{ padding: 1.8rem 1.4rem; }} }}
+@media (prefers-reduced-motion: reduce) {{ * {{ transition: none !important; animation: none !important; }} }}
+</style>
+""",
+    unsafe_allow_html=True,
+)
+
+
+def page_head(title, where="", sub=""):
+    st.markdown(
+        f'<div class="page-head">{f"<div class=where>{esc(where)}</div>" if where else ""}<h1>{esc(title)}</h1>'
+        f'{f"<p>{esc(sub)}</p>" if sub else ""}</div>',
+        unsafe_allow_html=True,
+    )
+
+
+def tally(items):
+    cells = "".join(f'<div><div class="n" style="color:{c or INK}">{esc(str(n))}</div><div class="l">{esc(l)}</div></div>' for n, l, c in items)
+    st.markdown(f'<div class="tally" style="--n:{len(items)}">{cells}</div>', unsafe_allow_html=True)
+
+
+def pill(tier):
+    return f'<span class="pill"><i style="background:{TIER_COLOR[tier]}"></i>{tier}</span>'
+
+
+def section(t):
+    st.markdown(f'<div class="section-t">{esc(t)}</div>', unsafe_allow_html=True)
+
+
+# ============================================================================ data + database
+@st.cache_resource
+def engine():
+    return Angaza(".")
+
+
+A = engine()
+
+
+@st.cache_data
+def district_names():
+    """Code -> name from district_names.csv (columns: district, district_name[, shapeName])."""
+    if not os.path.exists("district_names.csv"):
+        return {}
+    N = _names_file()
+    if N is None:
+        return {}
+    return {dcode(c): n for c, n in zip(N.district, N.district_name) if pd.notna(n)}
+
+
+def _names_file():
+    """Read district_names.csv, accepting 'district_name', 'name' or 'shapeName' as the name column."""
+    try:
+        N = pd.read_csv("district_names.csv", dtype=str)
+    except Exception:
+        return None
+    N.columns = [c.strip() for c in N.columns]
+    code = next((c for c in N.columns if c.lower() in ("district", "district_code", "code", "hh_district")), None)
+    name = next((c for c in ["district_name", "name", "District", "shapeName"] if c in N.columns and c != code), None)
+    if code is None or name is None:
+        return None
+    N = N.rename(columns={code: "district", name: "district_name"})
+    N["district_name"] = N.district_name.astype(str).str.strip().str.title()
+    if "shapeName" not in N:
+        N["shapeName"] = N.district_name
+    return N
+
+
+def dcode(v):
+    """'District 301', '301.0' or 301 -> '301'."""
+    m = re.search(r"\d+(?:\.\d+)?", str(v))
+    return _key(m.group(0)) if m else str(v).strip()
+
+
+def dname(code):
+    if pd.isna(code):
+        return "Unknown district"
+    c = dcode(code)
+    return district_names().get(c, f"District {c}")
+
+
+@st.cache_data(show_spinner="Scoring learners...")
+def load_demo():
+    df = A.read_csv("demo_learners.csv")
+    S = A.score(df)
+    S.insert(0, "learner_id", df.learner_id.values)
+    S = S.merge(pd.read_csv("demo_roster.csv", dtype=str), on="learner_id", how="left")
+    S["district_name"] = S.district.map(dname)
+    # show schools as "Gulu · School 02" instead of "District 301 · School 02"
+    S["school_id"] = [nm + " · " + str(sc).split(" · ")[-1] if " · " in str(sc) else str(sc)
+                      for nm, sc in zip(S.district_name, S.school_id)]
+    return df.set_index("learner_id", drop=False), S
+
+
+def init_db():
+    with sqlite3.connect(DB) as c:
+        c.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS teacher_inputs(learner_id TEXT, absent_days INT, overage_years INT, age INT,
+                repeating INT, fees_arrears INT, lacks_materials INT, user TEXT, ts TEXT);
+            CREATE TABLE IF NOT EXISTS attendance(learner_id TEXT, date TEXT, present INT, source TEXT, user TEXT, ts TEXT);
+            CREATE TABLE IF NOT EXISTS actions_log(learner_id TEXT, action_code TEXT, status TEXT, user TEXT, ts TEXT);
+            CREATE TABLE IF NOT EXISTS outcomes(learner_id TEXT, term TEXT, outcome TEXT, user TEXT, ts TEXT);
+            """
+        )
+
+
+init_db()
+
+
+def q(sql, params=()):
+    with sqlite3.connect(DB) as c:
+        return pd.read_sql_query(sql, c, params=params)
+
+
+def ex(sql, params=()):
+    with sqlite3.connect(DB) as c:
+        c.execute(sql, params)
+        c.commit()
+
+
+def last_status(ids):
+    ids = list(ids)
+    if not ids:
+        return pd.DataFrame(columns=["learner_id", "action_code", "status", "user", "ts"])
+    marks = ", ".join(["?"] * len(ids))
+    d = q("SELECT * FROM actions_log WHERE learner_id IN (" + marks + ") ORDER BY ts", tuple(ids))
+    return d.groupby(["learner_id", "action_code"]).tail(1)
+
+
+def teacher_inputs(lid):
+    d = q("SELECT * FROM teacher_inputs WHERE learner_id=? ORDER BY ts DESC LIMIT 1", (lid,))
+    t = d.iloc[0].to_dict() if len(d) else {}
+    a = q("SELECT COUNT(*) AS n, SUM(present = 0) AS absent FROM attendance WHERE learner_id=?", (lid,))
+    t["register_absent"] = int(a.absent.iat[0] or 0)
+    t["register_days"] = int(a.n.iat[0] or 0)
+    return t
+
+
+def learner_table(C):
+    T = C[["learner_id", "tier", "risk", "alert"]].sort_values("risk", ascending=False).copy()
+    T["risk"] = (T.risk * 100).round()
+    T["alert"] = T.alert.map({True: "Alert", False: ""})
+    st.dataframe(
+        T,
+        hide_index=True,
+        width="stretch",
+        column_config={
+            "learner_id": st.column_config.TextColumn("Learner"),
+            "tier": st.column_config.TextColumn("Tier"),
+            "risk": st.column_config.ProgressColumn("Risk of leaving", min_value=0, max_value=100, format="%d%%"),
+            "alert": st.column_config.TextColumn("Alert"),
+        },
+    )
+
+
+# ============================================================================ learner sheet
+def learner_sheet(lid, D, s, user):
+    pos = max(1.0, min(99.0, float(s.risk) * 100))
+    st.markdown(
+        f"""<div class="sheet">
+  <div class="sheet-top">
+    <div><h2>Learner {esc(lid)}</h2>
+      <div class="meta">{pill(s.tier)} &nbsp; {esc(str(s.region_name))} region{' &nbsp;·&nbsp; alert sent' if s.alert else ''}</div></div>
+    <div class="risk-big" style="color:{TIER_COLOR[s.tier]}">{s.risk:.0%}<small>chance of leaving school</small></div>
+  </div>
+  <div class="dawn" role="img" aria-label="Risk {s.risk:.0%} on a scale from lower to critical"><div class="sun" style="left:{pos}%"></div></div>
+  <div class="dawn-labels"><span>Lower</span><span>Review</span><span>High</span><span>Critical</span></div>
+</div>""",
+        unsafe_allow_html=True,
+    )
+    if s.low_certainty:
+        st.markdown('<div class="note">The model is less certain in this region. Use your own judgement before acting.</div>', unsafe_allow_html=True)
+
+    left, right = st.columns([1, 1], gap="large")
+    with left:
+        section("Why this learner is flagged")
+        key = "exp_" + lid
+        if key not in st.session_state:
+            if st.button("Show the reasons", key="b_" + lid):
+                with st.spinner("Working out the reasons..."):
+                    st.session_state[key] = A.explain(D.loc[[lid]])
+                st.rerun()
+            st.caption("Takes about two seconds.")
+        else:
+            act, ctx = st.session_state[key]
+            rows = "".join(
+                f'<div class="reason"><span>{esc(a["label"])}: <b>{esc(str(a["value"]))}</b></span>'
+                f'<span class="imp">+{a["impact"] * 100:.0f} pts</span></div>'
+                for a in act
+            )
+            ctx_html = "".join(f'<div class="ctx">Context: {esc(x["label"])}: {esc(str(x["value"]))}</div>' for x in ctx)
+            st.markdown(f'<div class="sheet" style="padding:.6rem 1.1rem">{rows or "No single strong factor."}{ctx_html}</div>', unsafe_allow_html=True)
+
+        section("What the school knows")
+        t0 = teacher_inputs(lid)
+        with st.form("f_" + lid):
+            a1, a2, a3 = st.columns(3)
+            absent = a1.number_input("Days absent this term", 0, 90, int(max(t0.get("absent_days") or 0, t0["register_absent"])))
+            age = a2.number_input("Age", 5, 20, int(t0.get("age") or 13))
+            over = a3.number_input("Years behind class", 0, 8, int(t0.get("overage_years") or 0))
+            b1, b2, b3 = st.columns(3)
+            rep = b1.checkbox("Repeating", bool(t0.get("repeating") or 0))
+            fee = b2.checkbox("Fee arrears", bool(t0.get("fees_arrears") or 0))
+            mat = b3.checkbox("No uniform/books", bool(t0.get("lacks_materials") or 0))
+            if st.form_submit_button("Save school information"):
+                ex("INSERT INTO teacher_inputs VALUES (?,?,?,?,?,?,?,?,?)", (lid, absent, over, age, int(rep), int(fee), int(mat), user, now()))
+                st.success("School information saved")
+        if t0["register_days"]:
+            st.caption(f"Register: {t0['register_absent']} absences in {t0['register_days']} recorded days.")
+
+    with right:
+        teacher = dict(absent_days=absent, age=age, overage_years=over, repeating=rep, fees_arrears=fee, lacks_materials=mat)
+        r = A.recommend(D.loc[lid].to_dict(), s.tier, s.alert, teacher=teacher)
+        section("Action plan")
+        st.markdown(f'<span class="urgency{" up" if r["escalated"] else ""}">{esc(r["urgency"])}</span>', unsafe_allow_html=True)
+        if r["escalated"]:
+            st.caption("Urgency raised because of what the school recorded.")
+        st.caption("School information adds actions and urgency. It does not change the risk score.")
+        cur = last_status([lid]).set_index("action_code").status.to_dict()
+        for a in r["actions"]:
+            ca, cb = st.columns([3.2, 1.3], vertical_alignment="center")
+            ca.markdown(
+                f'<div class="action"><div class="t">{esc(a["action"])}</div><div class="who">{esc(a["who"])} · {esc(a["evidence"])}</div></div>',
+                unsafe_allow_html=True,
+            )
+            old = cur.get(a["code"], "open")
+            new = cb.selectbox("Status", STATUSES, index=STATUSES.index(old) if old in STATUSES else 0,
+                               key="s_" + lid + a["code"], label_visibility="collapsed")
+            if new != old:
+                ex("INSERT INTO actions_log VALUES (?,?,?,?,?)", (lid, a["code"], new, user, now()))
+        if r["guide"]:
+            st.markdown("**No specific trigger found. Start the conversation with:**")
+            for g in r["guide"]:
+                st.markdown(f"- {g}")
+        if s.alert:
+            section("SMS to head teacher")
+            st.markdown(f'<div class="sms">{esc(A.sms_text(lid, s.tier, r["urgency"], r["actions"]))}</div>', unsafe_allow_html=True)
+        with st.expander("Record end-of-term outcome"):
+            o = st.selectbox("Status", ["still in school", "left school", "transferred", "returned after leaving"], key="o_" + lid)
+            term = st.text_input("Term", "2026-T3", key="t_" + lid)
+            if st.button("Save outcome", key="ob_" + lid):
+                ex("INSERT INTO outcomes VALUES (?,?,?,?,?)", (lid, term, o, user, now()))
+                st.success("Outcome saved")
+
+
+# ============================================================================ modules
+def pick_school(S):
+    dist = st.sidebar.selectbox("District", sorted(S.district_name.dropna().unique()))
+    sch = st.sidebar.selectbox("School", sorted(S.loc[S.district_name == dist, "school_id"].unique()))
+    return dist, sch
+
+
+def view_home(D, S, user):
+    hero_img = next((f for f in ["hero.jpg", "hero.jpeg", "hero.png"] if os.path.exists(f)), None)
+    st.markdown(
+        """<div class="hero">
+  <div class="swahili">Angaza: Swahili for “shine a light”</div>
+  <h1>See which learners may leave school, and act while there is time.</h1>
+  <p>ANGAZA estimates each learner's risk of leaving primary school, explains the reasons, suggests what the school
+  can do, follows each case to the end of term, and learns from what happened, while checking that it treats every
+  group of learners fairly.</p>
+</div>""",
+        unsafe_allow_html=True,
+    )
+    if hero_img:
+        st.image(hero_img, width="stretch")
+    st.markdown(
+        """<div class="steps">
+  <div class="step"><div class="k">1</div><h3>Identify</h3><p>Every learner gets a risk score and a tier, from Lower to Critical.</p></div>
+  <div class="step"><div class="k">2</div><h3>Explain</h3><p>The top reasons behind each score, in plain language.</p></div>
+  <div class="step"><div class="k">3</div><h3>Act</h3><p>An action plan with who does what, and an SMS alert to the head teacher.</p></div>
+  <div class="step"><div class="k">4</div><h3>Track</h3><p>Attendance, follow-up status and approvals, until the end of term.</p></div>
+  <div class="step learn"><div class="k">5</div><h3>Learn</h3><p>Term outcomes are recorded. A new model is used only if it is better, fairer, and approved by a person.</p></div>
+</div>
+<div class="fair"><h3>Built to be fair and safe</h3><ul>
+  <li>Errors are checked for girls and boys, every region, learners with disabilities and orphans.</li>
+  <li>Alert thresholds are adjusted by region so that no region is overlooked.</li>
+  <li>When the model is unsure, the decision goes to the teacher.</li>
+  <li>No learner names are stored or sent by SMS. Scores support teachers; they never replace them.</li>
+</ul></div>""",
+        unsafe_allow_html=True,
+    )
+    n_actions = int(q("SELECT COUNT(*) AS n FROM actions_log").n.iat[0])
+    n_out = int(q("SELECT COUNT(*) AS n FROM outcomes").n.iat[0])
+    tally([
+        (f"{len(S):,}", "learners in the demo", None),
+        (f"{int(S.alert.sum()):,}", "alerts", "#B42318"),
+        (f"{S.school_id.nunique():,}", "schools (simulated)", None),
+        (f"{S.district_name.nunique():,}", "districts", None),
+        (f"{n_actions:,}", "action updates", None),
+        (f"{n_out:,}", "outcomes recorded", None),
+    ])
+    st.markdown('<div class="chain">Who uses ANGAZA: a teacher flags a learner, the head teacher approves support, '
+                'the district officer prioritises schools, and the Ministry sees the national picture.</div>', unsafe_allow_html=True)
+    roles = [
+        ("Class teacher", "Class teacher", "See who in your class needs attention, why, and what to do. Record attendance and follow-up."),
+        ("Head teacher", "Head teacher", "See risk across the school, approve child-protection checks and bursaries, chase overdue actions."),
+        ("District officer", "District officer", "Rank schools by risk and follow-up, and decide where to send support first."),
+        ("Ministry (national)", "National view", "Find dropout-risk hotspots by region and district to target programmes."),
+    ]
+    cards = "".join(
+        f'<a class="role" href="?m={quote_plus(m)}" target="_self"><div class="who">{esc(t)}</div>'
+        f'<div class="what">{esc(d)}</div><div class="go">Open →</div></a>'
+        for t, m, d in roles
+    )
+    st.markdown(f'<div class="roles">{cards}</div>', unsafe_allow_html=True)
+    st.caption("Demo learners are anonymised 2024 census records grouped into simulated schools. "
+               "The Model monitor (sidebar) shows accuracy, fairness and the data collected for the next model.")
+
+
+def attendance_tab(C, user):
+    day = st.date_input("Date", dt.date.today())
+    m1, m2 = st.tabs(["Tick list", "Photo of register"])
+    with m1:
+        E = st.data_editor(
+            pd.DataFrame({"learner_id": C.learner_id.values, "present": True}),
+            hide_index=True, disabled=["learner_id"], width="stretch", key=f"att_{day}",
+            column_config={"learner_id": "Learner", "present": st.column_config.CheckboxColumn("Present")},
+        )
+        if st.button("Save attendance"):
+            for r in E.itertuples():
+                ex("INSERT INTO attendance VALUES (?,?,?,?,?,?)", (r.learner_id, str(day), int(r.present), "manual", user, now()))
+            st.success(f"Attendance saved for {day}")
+    with m2:
+        img = st.camera_input("Photograph the ANGAZA register") if st.toggle("Use camera") else \
+            st.file_uploader("Upload a photo of the register", type=["jpg", "jpeg", "png"])
+        if img is not None:
+            try:
+                from angaza_ocr import read_register
+            except ImportError:
+                st.info("Photo reading is not installed yet. Use the tick list for now.")
+                return
+            res = read_register(img, C.learner_id.tolist())
+            st.image(res["annotated"], caption="What the system read. Check it before saving.")
+            E2 = st.data_editor(res["table"], hide_index=True, disabled=["learner_id", "confidence"], key="ocr")
+            if st.button("Save attendance from photo"):
+                for r in E2.itertuples():
+                    ex("INSERT INTO attendance VALUES (?,?,?,?,?,?)", (r.learner_id, str(day), int(r.present), "photo", user, now()))
+                st.success("Attendance saved")
+
+
+def view_teacher(D, S, user):
+    src = st.sidebar.selectbox("Learners", ["Demo class", "Upload class file"])
+    if src == "Upload class file":
+        with open("template_learners.csv", "rb") as fh:
+            st.sidebar.download_button("Download file template", fh.read(), "angaza_template.csv")
+        f = st.sidebar.file_uploader("Class file (CSV)", type="csv")
+        page_head("Your class", "Class teacher")
+        if f is None:
+            st.info("Upload a class file made from the template to see your learners.")
+            return
+        D = A.read_csv(f)
+        C = A.score(D)
+        C.insert(0, "learner_id", D.learner_id.values)
+        D = D.set_index("learner_id", drop=False)
+        where = "Class teacher · uploaded class"
+    else:
+        dist, sch = pick_school(S)
+        cls = st.sidebar.selectbox("Class", sorted(S.loc[S.school_id == sch, "class_id"].unique()))
+        C = S[(S.school_id == sch) & (S.class_id == cls)]
+        where = f"Class teacher · {sch}, {dist}"
+        page_head(cls, where)
+    tally([
+        (len(C), "learners", None),
+        (int(C.alert.sum()), "alerts", "#B42318"),
+        (int((C.tier == "Critical").sum()), "critical", TIER_COLOR["Critical"]),
+        (int((C.tier == "High").sum()), "high", TIER_COLOR["High"]),
+    ])
+    t1, t2 = st.tabs(["Learners and actions", "Attendance"])
+    with t1:
+        V = C[C.alert] if st.toggle("Show alerts only", value=True) else C
+        if not len(V):
+            st.info("No alerts in this class. Turn off 'Show alerts only' to see every learner.")
+            return
+        learner_table(V)
+        lid = st.selectbox("Open a learner", V.sort_values("risk", ascending=False).learner_id)
+        learner_sheet(lid, D, V.set_index("learner_id").loc[lid], user)
+    with t2:
+        attendance_tab(C, user)
+
+
+def view_head(D, S, user):
+    dist, sch = pick_school(S)
+    C = S[S.school_id == sch]
+    page_head(sch, f"Head teacher · {dist}", "Where the risk is in your school, and what needs your approval.")
+    tally([
+        (len(C), "learners", None),
+        (int(C.alert.sum()), "alerts", "#B42318"),
+        (int((C.tier == "Critical").sum()), "critical", TIER_COLOR["Critical"]),
+        (f"{C.risk.mean():.0%}", "average risk", None),
+    ])
+    section("Learners by tier and class")
+    st.bar_chart(pd.crosstab(C.class_id, C.tier).reindex(columns=TIERS, fill_value=0), color=[TIER_COLOR[t] for t in TIERS])
+
+    section("Waiting for your approval")
+    rows = []
+    for r in C[C.alert].itertuples():
+        for a in A.recommend(D.loc[r.learner_id].to_dict(), r.tier, r.alert)["actions"]:
+            if a["code"] in ("CHILD_PROTECTION", "ECONOMIC"):
+                rows.append(dict(learner_id=r.learner_id, tier=r.tier, action=a["code"], who=a["who"]))
+    P = pd.DataFrame(rows)
+    if len(P):
+        L = last_status(P.learner_id.unique()).rename(columns={"action_code": "action"})
+        P = P.merge(L[["learner_id", "action", "status", "ts"]], how="left", on=["learner_id", "action"])
+        P["status"] = P.status.fillna("open")
+        P["action"] = P.action.map({"CHILD_PROTECTION": "Child protection check", "ECONOMIC": "Bursary / fee waiver"})
+        st.dataframe(P[["learner_id", "tier", "action", "who", "status"]], hide_index=True, width="stretch",
+                     column_config={"learner_id": "Learner", "tier": "Tier", "action": "Action", "who": "Who", "status": "Status"})
+        c1, c2, c3 = st.columns([3, 2, 1.2])
+        pick = c1.selectbox("Item", P.learner_id + " · " + P.action)
+        new = c2.selectbox("New status", STATUSES, index=3)
+        c3.write("")
+        if c3.button("Update"):
+            lid, label = pick.split(" · ")
+            code = {"Child protection check": "CHILD_PROTECTION", "Bursary / fee waiver": "ECONOMIC"}[label]
+            ex("INSERT INTO actions_log VALUES (?,?,?,?,?)", (lid, code, new, user, now()))
+            st.rerun()
+    else:
+        st.info("Nothing is waiting for approval.")
+
+    section("Actions open for more than 14 days")
+    L = last_status(C.learner_id)
+    if len(L):
+        L["days_open"] = (pd.Timestamp.now() - pd.to_datetime(L.ts)).dt.days
+        late = L[L.status.isin(["open", "in progress"]) & (L.days_open > 14)]
+        if len(late):
+            st.dataframe(late, hide_index=True, width="stretch")
+        else:
+            st.caption("No overdue actions.")
+    else:
+        st.caption("No actions recorded yet.")
+
+
+def view_deo(D, S, user):
+    dist = st.sidebar.selectbox("District", sorted(S.district_name.dropna().unique()))
+    C = S[S.district_name == dist]
+    page_head(dist, "District Education Officer", "Schools ranked by the share of learners at critical risk.")
+    tally([
+        (C.school_id.nunique(), "schools", None),
+        (f"{len(C):,}", "learners", None),
+        (int(C.alert.sum()), "alerts", "#B42318"),
+        (f"{(C.tier == 'Critical').mean():.0%}", "critical share", TIER_COLOR["Critical"]),
+    ])
+    G = C.groupby("school_id").agg(
+        learners=("learner_id", "size"), alerts=("alert", "sum"), mean_risk=("risk", "mean"),
+        critical_share=("tier", lambda s: (s == "Critical").mean()),
+    )
+    L = last_status(C.learner_id)
+    if len(L):
+        done = L.assign(done=L.status.isin(["done", "approved"])).merge(C[["learner_id", "school_id"]])
+        G["actions_done"] = done.groupby("school_id").done.mean()
+    G = G.sort_values("critical_share", ascending=False)
+    st.dataframe(
+        G.reset_index(), hide_index=True, width="stretch",
+        column_config={
+            "school_id": "School", "learners": "Learners", "alerts": "Alerts",
+            "mean_risk": st.column_config.NumberColumn("Average risk", format="%.2f"),
+            "critical_share": st.column_config.ProgressColumn("Critical share", min_value=0, max_value=1, format="%.2f"),
+        },
+    )
+    st.caption("Demo schools are simulated groupings of anonymised census learners.")
+
+
+def view_national(D, S, user):
+    page_head("Dropout-risk hotspots", "National view (MoES)", "Where at-risk learners are concentrated, by region and district.")
+    R = S.groupby("region_name").agg(
+        learners=("learner_id", "size"), mean_risk=("risk", "mean"),
+        high_or_critical=("tier", lambda s: s.isin(["Critical", "High"]).mean()), alert_rate=("alert", "mean"),
+    )
+    tally([(f"{R.loc[r, 'high_or_critical']:.0%}", f"{r}: high or critical", None) for r in R.index[:4]])
+    Dd = S.groupby("district_name").agg(
+        learners=("learner_id", "size"), mean_risk=("risk", "mean"),
+        high_or_critical=("tier", lambda s: s.isin(["Critical", "High"]).mean()),
+    ).sort_values("high_or_critical", ascending=False)
+    if os.path.exists("uganda_districts.geojson"):
+        import json
+
+        import plotly.express as px
+
+        @st.cache_data
+        def _geo():
+            with open("uganda_districts.geojson") as fh:
+                return json.load(fh)
+
+        N = _names_file()
+        shape = (N.drop_duplicates("district_name").set_index("district_name").shapeName.to_dict() if N is not None else {})
+        M = Dd.reset_index()
+        M["shapeName"] = M.district_name.map(shape).fillna(M.district_name)
+        M["hc_n"] = M.high_or_critical * M.learners
+        M["risk_n"] = M.mean_risk * M.learners
+        # cities and new districts that share a polygon with their parent district are combined
+        G = M.groupby("shapeName").agg(learners=("learners", "sum"), hc_n=("hc_n", "sum"), risk_n=("risk_n", "sum"),
+                                         districts=("district_name", lambda x: ", ".join(sorted(x)))).reset_index()
+        G["High or critical"] = G.hc_n / G.learners
+        G["Average risk"] = G.risk_n / G.learners
+        names_in_map = {f["properties"].get("shapeName") for f in _geo()["features"]}
+        G = G[G.shapeName.isin(names_in_map)]
+        fig = px.choropleth(G, geojson=_geo(), locations="shapeName", featureidkey="properties.shapeName",
+                            color="High or critical", color_continuous_scale=["#FFF3DC", AMBER, "#B42318"],
+                            range_color=(0, max(0.01, float(G["High or critical"].max()) if len(G) else 1)),
+                            hover_name="shapeName",
+                            hover_data={"shapeName": False, "districts": True, "learners": ":,",
+                                        "High or critical": ":.0%", "Average risk": ":.2f"})
+        fig.update_traces(marker_line_color="#FFFFFF", marker_line_width=0.6)
+        fig.update_geos(fitbounds="locations", visible=False, bgcolor="rgba(0,0,0,0)")
+        fig.update_layout(margin=dict(l=0, r=0, t=0, b=0), height=560, paper_bgcolor="rgba(0,0,0,0)",
+                          coloraxis_colorbar=dict(title="High or<br>critical", tickformat=".0%"))
+        st.plotly_chart(fig, width="stretch")
+        missing = sorted(set(M.district_name) - set(M.loc[M.shapeName.isin(names_in_map), "district_name"]))
+        st.caption("Darker districts have a larger share of learners at high or critical risk. Cities and districts "
+                   "created after the boundary file was drawn are shown within their parent district."
+                   + (f" Not on the map: {', '.join(missing)}." if missing else ""))
+    else:
+        st.info("The district map appears here once the boundary file (uganda_districts.geojson) is added.")
+    section("Districts with the highest share of high or critical learners")
+    st.dataframe(
+        Dd.head(20).reset_index(), hide_index=True, width="stretch",
+        column_config={"district_name": "District", "learners": "Learners",
+                       "mean_risk": st.column_config.NumberColumn("Average risk", format="%.2f"),
+                       "high_or_critical": st.column_config.ProgressColumn("High or critical", min_value=0, max_value=1, format="%.2f")},
+    )
+
+
+def view_monitor(D, S, user):
+    page_head("Model and learning monitor", "Administration", "How the current model performs, and how much school data has been collected for the next one.")
+    sel = pd.DataFrame(A.FB.get("selective", []))
+    if len(sel):
+        section("Selective prediction on the test set")
+        st.dataframe(sel[[c for c in ["target", "coverage", "F1", "F1_CI", "coverage_CI"] if c in sel]].round(3), hide_index=True, width="stretch")
+    if os.path.exists("fairness_audit.csv"):
+        section("Fairness audit")
+        fa = pd.read_csv("fairness_audit.csv")
+        st.dataframe(fa[["attribute", "group", "n", "recall", "false_alarm", "ROC_AUC"]].round(3), hide_index=True, width="stretch")
+    section("School data collected")
+    counts = {t: int(q(f"SELECT COUNT(*) AS n FROM {t}").n.iat[0]) for t in ["attendance", "teacher_inputs", "actions_log", "outcomes"]}
+    tally([(counts["attendance"], "attendance records", None), (counts["teacher_inputs"], "teacher entries", None),
+           (counts["actions_log"], "action updates", None), (counts["outcomes"], "term outcomes", None)])
+    lab = int(q("SELECT COUNT(DISTINCT o.learner_id) AS n FROM outcomes o JOIN attendance a ON a.learner_id = o.learner_id").n.iat[0])
+    st.progress(min(lab / 1000, 1.0), text=f"{lab} of 1,000 learners with attendance and an outcome, needed before training the next model")
+    st.caption("A new model replaces the current one only if it is significantly better on the latest term, passes the fairness audit, "
+               "and a person approves it. Interventions are logged so that successful help is not mistaken for low risk.")
+
+
+# ============================================================================ sidebar + routing
+st.sidebar.markdown(
+    f'<div class="brand">{LOGO}<div><div class="name">ANGAZA</div><div class="tag">Early warning and intervention</div></div></div>',
+    unsafe_allow_html=True,
+)
+MODULES = {
+    "Home": view_home,
+    "Class teacher": view_teacher,
+    "Head teacher": view_head,
+    "District officer": view_deo,
+    "National view": view_national,
+    "Model monitor": view_monitor,
+}
+_start = st.query_params.get("m", "Home")
+module = st.sidebar.selectbox("Module", list(MODULES), index=list(MODULES).index(_start) if _start in MODULES else 0)
+user = st.sidebar.text_input("Your name", "demo user")
+st.sidebar.markdown("<hr>", unsafe_allow_html=True)
+D, S = load_demo()
+MODULES[module](D, S, user)
+st.sidebar.markdown(
+    '<div class="side-note">Explainable, fair AI for preventing primary school dropout in Uganda. '
+    "Prototype: demo learners are anonymised census records; no names are stored.</div>",
+    unsafe_allow_html=True,
+)

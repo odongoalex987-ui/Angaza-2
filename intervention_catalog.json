@@ -1,0 +1,124 @@
+{
+  "catalog": {
+    "CHILD_PROTECTION": {
+      "action": "Child-protection check: home visit; if the learner is working (e.g. domestic work), refer to the Probation & Social Welfare Officer",
+      "who": "Head teacher",
+      "evidence": "Census: non-relatives 91% and other relatives 73% left school",
+      "type": "risk"
+    },
+    "OVC_SUPPORT": {
+      "action": "Orphan or not living with parents: link to OVC / social-support programme; assign a mentor teacher",
+      "who": "Class teacher",
+      "evidence": "Census: orphans 61% vs 51% left",
+      "type": "risk"
+    },
+    "FAMILY_SCHOOLING": {
+      "action": "Family engagement meeting; encourage re-enrolment of out-of-school siblings",
+      "who": "Class teacher",
+      "evidence": "SHAP: siblings attending school is the #2 driver",
+      "type": "risk"
+    },
+    "CARE_BURDEN": {
+      "action": "Parent meeting on chores and childcare load; agree on study time and catch-up support",
+      "who": "Senior woman/man teacher",
+      "evidence": "SHAP: young children at home raise risk; Uwezo: work at home 13% (girls 16%)",
+      "type": "conditional"
+    },
+    "GIRL_CHECKIN": {
+      "action": "Confidential check-in; if pregnant or married, explain the school re-entry guidelines and keep a place open",
+      "who": "Senior woman teacher",
+      "evidence": "Girls 15+ face marriage/pregnancy risk (under-reported in surveys)",
+      "type": "conditional"
+    },
+    "SNE": {
+      "action": "Special-needs assessment and classroom accommodations",
+      "who": "SNE focal teacher",
+      "evidence": "Needs-based (right to education), not risk-based",
+      "type": "needs"
+    },
+    "ECONOMIC": {
+      "action": "Screen for bursary / fee waiver; link household to the Parish Development Model",
+      "who": "Head teacher / SMC",
+      "evidence": "Uwezo: cost is the #1 reason for not returning (42%); census wealth alone is a weak signal",
+      "type": "conditional"
+    },
+    "ABSENCE": {
+      "action": "Attendance follow-up within one week (call or visit parent)",
+      "who": "Class teacher",
+      "evidence": "LARA: dropouts 9.2% vs 3.6% absent 5+ days",
+      "type": "teacher"
+    },
+    "OVERAGE": {
+      "action": "Remedial / accelerated-learning support",
+      "who": "Class teacher",
+      "evidence": "Uwezo: grade-for-age adds +0.035 AUC",
+      "type": "teacher"
+    },
+    "REPEATER": {
+      "action": "Individual remedial plan for repeating learner",
+      "who": "Class teacher",
+      "evidence": "LARA / Uwezo repetition signal",
+      "type": "teacher"
+    }
+  },
+  "urgency": {
+    "Critical": [
+      "Home visit within 1 week; inform head teacher",
+      1
+    ],
+    "High": [
+      "Teacher-learner conversation within 2 weeks",
+      2
+    ],
+    "Review": [
+      "Monitor attendance monthly",
+      3
+    ],
+    "Lower": [
+      "Routine monitoring",
+      4
+    ]
+  },
+  "conversation_guide": [
+    "Can the family afford fees and scholastic materials? (cost: 42% of non-returners)",
+    "Does the learner still want to be in school? (not interested: 28%; boys 32%)",
+    "Is the learner needed for work at home? (13%; girls 16%)",
+    "Any health problem? (9%)",
+    "Any paid work? (5%)"
+  ],
+  "relationship_labels": {
+    "10": "Head (absent)",
+    "11": "Head (present)",
+    "12": "Spouse",
+    "13": "Biological son",
+    "14": "Biological daughter",
+    "15": "Brother of head",
+    "16": "Sister of head",
+    "17": "Niece",
+    "18": "Nephew",
+    "19": "Stepson",
+    "20": "Stepdaughter",
+    "21": "Grandson",
+    "22": "Granddaughter",
+    "25": "Brother of spouse",
+    "26": "Sister of spouse",
+    "27": "Other relative",
+    "28": "Non-relative (incl. foster child / live-in domestic worker)",
+    "29": "Mother of head",
+    "30": "Father of head",
+    "31": "Mother-in-law of head",
+    "32": "Father-in-law of head"
+  },
+  "rule_types": {
+    "CHILD_PROTECTION": "risk",
+    "OVC_SUPPORT": "risk",
+    "FAMILY_SCHOOLING": "risk",
+    "CARE_BURDEN": "conditional",
+    "GIRL_CHECKIN": "conditional",
+    "SNE": "needs",
+    "ECONOMIC": "conditional",
+    "ABSENCE": "teacher",
+    "OVERAGE": "teacher",
+    "REPEATER": "teacher"
+  }
+}
