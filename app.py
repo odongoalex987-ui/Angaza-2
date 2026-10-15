@@ -153,11 +153,11 @@ h1, h2, h3, .serif {{ font-family: 'Fraunces', Georgia, serif !important; color:
 .fair li {{ color:{INK}; font-size:.95rem; padding-left:1.3rem; position:relative; line-height:1.45; }}
 .fair li:before {{ content:""; position:absolute; left:0; top:.45rem; width:.6rem; height:.6rem; border-radius:50%; background:{AMBER}; }}
 .roles {{ display:grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: .9rem; margin: .4rem 0 1.4rem; }}
-a.role {{ display:block; text-decoration:none !important; background:{NAVY}; border-radius:16px; padding:1.1rem 1.2rem 1rem; color:#FFFFFF !important;
-          border:2px solid transparent; transition: border-color .15s, transform .15s; }}
+div.role, a.role {{ display:block; text-decoration:none !important; background:{NAVY}; border-radius:16px; padding:1.1rem 1.2rem 1rem; color:#FFFFFF !important;
+          border:2px solid transparent; transition: border-color .15s, transform .15s; min-height: 9.5rem; margin-bottom:.4rem; }}
 a.role:hover, a.role:focus-visible {{ border-color:{AMBER}; transform: translateY(-2px); outline:none; }}
-a.role .who {{ font-family:'Fraunces', serif; font-size:1.15rem; font-weight:600; color:#FFFFFF; }}
-a.role .what {{ color:#C9CEE0; font-size:.9rem; margin:.3rem 0 .7rem; line-height:1.45; }}
+div.role .who, a.role .who {{ font-family:'Fraunces', serif; font-size:1.15rem; font-weight:600; color:#FFFFFF; }}
+div.role .what, a.role .what {{ color:#C9CEE0; font-size:.9rem; margin:.3rem 0 .7rem; line-height:1.45; }}
 a.role .go {{ color:{AMBER}; font-weight:600; font-size:.9rem; }}
 .chain {{ color:{MUTED}; font-size:.95rem; margin: 1.6rem 0 .2rem; }}
 .step {{ background:#FFFFFF; border:1px solid {RULE}; border-radius:16px; padding:1.1rem 1.2rem; }}
@@ -304,6 +304,8 @@ def init_db():
         "CREATE TABLE IF NOT EXISTS outcomes(learner_id TEXT, term TEXT, outcome TEXT, entered_by TEXT, ts TEXT)",
         "CREATE TABLE IF NOT EXISTS learners(learner_id TEXT, school_id TEXT, class_id TEXT, district TEXT, "
         "age INT, features TEXT, provisional INT, entered_by TEXT, ts TEXT)",
+        "CREATE TABLE IF NOT EXISTS users(username TEXT PRIMARY KEY, full_name TEXT, role TEXT, district TEXT, "
+        "school_id TEXT, class_id TEXT, pw_salt TEXT, pw_hash TEXT, created_by TEXT, ts TEXT)",
     ]
     with db_engine().begin() as c:
         for t in tables:
@@ -492,10 +494,38 @@ def learner_sheet(lid, D, s, user):
 
 
 # ============================================================================ modules
+def me():
+    return st.session_state.get("auth") or {}
+
+
+def fixed(label, value):
+    st.sidebar.markdown(f'<div class="side-fixed"><span>{esc(label)}</span><b>{esc(value)}</b></div>', unsafe_allow_html=True)
+
+
+def pick_district(S):
+    u = me()
+    if u.get("role") in ("teacher", "head", "deo"):
+        fixed("District", u["district"])
+        return u["district"]
+    return st.sidebar.selectbox("District", sorted(S.district_name.dropna().unique()))
+
+
 def pick_school(S):
-    dist = st.sidebar.selectbox("District", sorted(S.district_name.dropna().unique()))
+    u = me()
+    dist = pick_district(S)
+    if u.get("role") in ("teacher", "head"):
+        fixed("School", u["school_id"])
+        return dist, u["school_id"]
     sch = st.sidebar.selectbox("School", sorted(S.loc[S.district_name == dist, "school_id"].unique()))
     return dist, sch
+
+
+def pick_class(S, sch):
+    u = me()
+    if u.get("role") == "teacher":
+        fixed("Class", u["class_id"])
+        return u["class_id"]
+    return st.sidebar.selectbox("Class", sorted(S.loc[S.school_id == sch, "class_id"].unique()))
 
 
 def view_home(D, S, user):
@@ -546,12 +576,15 @@ def view_home(D, S, user):
         ("District officer", "District officer", "Rank schools by risk and follow-up, and decide where to send support first."),
         ("Ministry (national)", "National view", "Find dropout-risk hotspots by region and district to target programmes."),
     ]
-    cards = "".join(
-        f'<a class="role" href="?m={quote_plus(m)}" target="_self"><div class="who">{esc(t)}</div>'
-        f'<div class="what">{esc(d)}</div><div class="go">Open →</div></a>'
-        for t, m, d in roles
-    )
-    st.markdown(f'<div class="roles">{cards}</div>', unsafe_allow_html=True)
+    allowed_here = ROLES[me().get("role", "admin")][1]
+    cols = st.columns(4)
+    for col, (t, m, d) in zip(cols, roles):
+        with col:
+            st.markdown(f'<div class="role"><div class="who">{esc(t)}</div><div class="what">{esc(d)}</div></div>',
+                        unsafe_allow_html=True)
+            if m in allowed_here:
+                st.button("Open →", key="go_" + m, width="stretch",
+                          on_click=lambda m=m: st.session_state.__setitem__("nav", m))
     st.caption("Demo learners are anonymised 2024 census records grouped into simulated schools. "
                "The Model monitor (sidebar) shows accuracy, fairness and the data collected for the next model.")
 
@@ -682,7 +715,7 @@ def register_tab(sch, cls, dist_name, S, user):
 def view_teacher(D, S, user):
     if st.session_state.get("flash"):
         st.success(st.session_state.pop("flash"))
-    src = st.sidebar.selectbox("Learners", ["Demo class", "Upload class file"])
+    src = st.sidebar.selectbox("Learners", ["Demo class", "Upload class file"]) if me().get("role") == "admin" else "Demo class"
     if src == "Upload class file":
         with open("template_learners.csv", "rb") as fh:
             st.sidebar.download_button("Download file template", fh.read(), "angaza_template.csv")
@@ -698,7 +731,7 @@ def view_teacher(D, S, user):
         where = "Class teacher · uploaded class"
     else:
         dist, sch = pick_school(S)
-        cls = st.sidebar.selectbox("Class", sorted(S.loc[S.school_id == sch, "class_id"].unique()))
+        cls = pick_class(S, sch)
         C = S[(S.school_id == sch) & (S.class_id == cls)]
         where = f"Class teacher · {sch}, {dist}"
         page_head(cls, where)
@@ -778,7 +811,7 @@ def view_head(D, S, user):
 
 
 def view_deo(D, S, user):
-    dist = st.sidebar.selectbox("District", sorted(S.district_name.dropna().unique()))
+    dist = pick_district(S)
     C = S[S.district_name == dist]
     page_head(dist, "District Education Officer", "Schools ranked by the share of learners at critical risk.")
     tally([
@@ -888,6 +921,152 @@ def view_monitor(D, S, user):
                "and a person approves it. Interventions are logged so that successful help is not mistaken for low risk.")
 
 
+# ============================================================================ accounts
+ROLES = {
+    "teacher": ("Class teacher", ["Home", "Class teacher"]),
+    "head": ("Head teacher", ["Home", "Class teacher", "Head teacher"]),
+    "deo": ("District officer", ["Home", "Head teacher", "District officer"]),
+    "national": ("National (MoES)", ["Home", "District officer", "National view", "Model monitor"]),
+    "admin": ("Administrator", ["Home", "Class teacher", "Head teacher", "District officer", "National view", "Model monitor", "Users"]),
+}
+
+
+def _hash(pw, salt=None):
+    import hashlib
+    import secrets
+
+    salt = salt or secrets.token_hex(16)
+    return salt, hashlib.pbkdf2_hmac("sha256", pw.encode(), bytes.fromhex(salt), 200_000).hex()
+
+
+def _check(pw, salt, digest):
+    import hmac
+
+    return hmac.compare_digest(_hash(pw, salt)[1], digest)
+
+
+def save_user(username, full_name, role, district, school_id, class_id, pw, by):
+    salt, digest = _hash(pw)
+    ex("DELETE FROM users WHERE username=?", (username,))
+    ex("INSERT INTO users VALUES (?,?,?,?,?,?,?,?,?,?)",
+       (username, full_name, role, district, school_id, class_id, salt, digest, by, now()))
+
+
+def login_screen():
+    first = int(q("SELECT COUNT(*) AS n FROM users").n.iat[0]) == 0
+    st.markdown(f'<div class="brand login">{LOGO}<div><div class="name">ANGAZA</div>'
+                '<div class="tag">Early warning and intervention</div></div></div>', unsafe_allow_html=True)
+    _, mid, _ = st.columns([1, 1.4, 1])
+    with mid:
+        if first:
+            page_head("Set up ANGAZA", "First run", "Create the administrator account. You will add teachers and officers after signing in.")
+            with st.form("setup"):
+                full = st.text_input("Your full name")
+                un = st.text_input("Username (no spaces)").strip().lower()
+                p1 = st.text_input("Password (at least 8 characters)", type="password")
+                p2 = st.text_input("Repeat password", type="password")
+                if st.form_submit_button("Create administrator"):
+                    if not un or " " in un or len(p1) < 8 or p1 != p2:
+                        st.error("Check the username (no spaces) and that both passwords match and have 8+ characters.")
+                    else:
+                        save_user(un, full, "admin", "", "", "", p1, "setup")
+                        st.session_state["auth"] = dict(username=un, full_name=full, role="admin", district="", school_id="", class_id="")
+                        st.rerun()
+        else:
+            page_head("Sign in", "ANGAZA", "Use the username and password given to you by your administrator.")
+            with st.form("login"):
+                un = st.text_input("Username").strip().lower()
+                pw = st.text_input("Password", type="password")
+                if st.form_submit_button("Sign in"):
+                    tries = st.session_state.get("tries", 0)
+                    if tries >= 5:
+                        st.error("Too many attempts. Reload the page and try again.")
+                    else:
+                        R = q("SELECT * FROM users WHERE username=?", (un,))
+                        if len(R) and _check(pw, R.pw_salt.iat[0], R.pw_hash.iat[0]):
+                            r = R.iloc[0]
+                            st.session_state["auth"] = {k: (r[k] or "") for k in ("username", "full_name", "role", "district", "school_id", "class_id")}
+                            st.session_state.pop("tries", None)
+                            st.rerun()
+                        st.session_state["tries"] = tries + 1
+                        st.error("Wrong username or password.")
+    st.stop()
+
+
+def view_users(D, S, user):
+    page_head("Users", "Administration", "Create accounts for teachers, head teachers, district officers and national staff.")
+    U = q("SELECT username, full_name, role, district, school_id, class_id, created_by, ts FROM users ORDER BY role, username")
+    st.dataframe(U.assign(role=U.role.map(lambda r: ROLES.get(r, (r,))[0])), hide_index=True, width="stretch",
+                 column_config={"username": "Username", "full_name": "Name", "role": "Role", "district": "District",
+                                "school_id": "School", "class_id": "Class", "created_by": "Created by", "ts": "Created"})
+    section("Add or update a user")
+    role = st.selectbox("Role", list(ROLES), format_func=lambda r: ROLES[r][0])
+    c1, c2, c3 = st.columns(3)
+    dist = sch = cls = ""
+    if role in ("teacher", "head", "deo"):
+        dist = c1.selectbox("District", sorted(S.district_name.dropna().unique()))
+    if role in ("teacher", "head"):
+        sch = c2.selectbox("School", sorted(S.loc[S.district_name == dist, "school_id"].unique()))
+    if role == "teacher":
+        cls = c3.selectbox("Class", sorted(S.loc[S.school_id == sch, "class_id"].unique()))
+    with st.form("add_user", clear_on_submit=True):
+        a1, a2, a3 = st.columns(3)
+        full = a1.text_input("Full name")
+        un = a2.text_input("Username (no spaces)")
+        pw = a3.text_input("Temporary password (8+ characters)", type="password")
+        if st.form_submit_button("Save user"):
+            un = un.strip().lower()
+            if not un or " " in un or len(pw) < 8:
+                st.error("Username must have no spaces and the password at least 8 characters.")
+            else:
+                save_user(un, full, role, dist, sch, cls, pw, user)
+                st.session_state["flash_users"] = f"Saved {un} ({ROLES[role][0]}). Give them the username and temporary password."
+                st.rerun()
+    if st.session_state.get("flash_users"):
+        st.success(st.session_state.pop("flash_users"))
+    section("Remove a user")
+    others = [u for u in U.username if u != user]
+    if others:
+        c1, c2 = st.columns([3, 1])
+        gone = c1.selectbox("User", others, label_visibility="collapsed")
+        if c2.button("Remove"):
+            ex("DELETE FROM users WHERE username=?", (gone,))
+            st.rerun()
+
+
+def account_box():
+    u = me()
+    st.sidebar.markdown(f'<div class="side-user">Signed in as <b>{esc(u.get("full_name") or u["username"])}</b><br>'
+                        f'<span>{esc(ROLES[u["role"]][0])}</span></div>', unsafe_allow_html=True)
+    with st.sidebar.expander("Change password"):
+        with st.form("pw"):
+            old = st.text_input("Current password", type="password")
+            new = st.text_input("New password (8+ characters)", type="password")
+            if st.form_submit_button("Change"):
+                R = q("SELECT * FROM users WHERE username=?", (u["username"],))
+                if len(R) and _check(old, R.pw_salt.iat[0], R.pw_hash.iat[0]) and len(new) >= 8:
+                    r = R.iloc[0]
+                    save_user(r.username, r.full_name, r.role, r.district, r.school_id, r.class_id, new, r.username)
+                    st.success("Password changed.")
+                else:
+                    st.error("Current password wrong, or new one too short.")
+    if st.sidebar.button("Sign out"):
+        st.session_state.pop("auth", None)
+        st.rerun()
+
+
+st.markdown('''<style>
+.side-user { font-size:.86rem; line-height:1.45; margin:.2rem 0 .8rem; color:#E8EAF2; }
+.side-user span { color:#AEB5CC; font-size:.8rem; }
+.side-fixed { display:flex; justify-content:space-between; gap:.6rem; font-size:.86rem; padding:.35rem 0; border-bottom:1px solid #33406B; }
+.side-fixed span { color:#AEB5CC !important; } .side-fixed b { color:#FFFFFF; text-align:right; }
+.brand.login .name { color:#1B2440 !important; } .brand.login .tag { color:#5B6478 !important; }
+.brand.login { justify-content:center; margin-top:1rem; }
+</style>''', unsafe_allow_html=True)
+
+# ============================================================================ sidebar + routing
+if not me():
+    login_screen()
 # ============================================================================ sidebar + routing
 st.sidebar.markdown(
     f'<div class="brand">{LOGO}<div><div class="name">ANGAZA</div><div class="tag">Early warning and intervention</div></div></div>',
@@ -900,10 +1079,15 @@ MODULES = {
     "District officer": view_deo,
     "National view": view_national,
     "Model monitor": view_monitor,
+    "Users": view_users,
 }
-_start = st.query_params.get("m", "Home")
-module = st.sidebar.selectbox("Module", list(MODULES), index=list(MODULES).index(_start) if _start in MODULES else 0)
-user = st.sidebar.text_input("Your name", "demo user")
+allowed = ROLES[me()["role"]][1]
+if st.session_state.get("nav") not in allowed:
+    _start = st.query_params.get("m", "Home")
+    st.session_state["nav"] = _start if _start in allowed else allowed[0]
+module = st.sidebar.selectbox("Module", allowed, key="nav")
+user = me()["username"]
+account_box()
 st.sidebar.markdown("<hr>", unsafe_allow_html=True)
 D, S = load_demo()
 D, S = with_registered(D, S)
