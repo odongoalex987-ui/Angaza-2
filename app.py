@@ -10,6 +10,7 @@ import re
 from urllib.parse import quote_plus
 import sys
 
+import numpy as np
 import pandas as pd
 import streamlit as st
 
@@ -301,6 +302,8 @@ def init_db():
         "CREATE TABLE IF NOT EXISTS attendance(learner_id TEXT, date TEXT, present INT, source TEXT, entered_by TEXT, ts TEXT)",
         "CREATE TABLE IF NOT EXISTS actions_log(learner_id TEXT, action_code TEXT, status TEXT, entered_by TEXT, ts TEXT)",
         "CREATE TABLE IF NOT EXISTS outcomes(learner_id TEXT, term TEXT, outcome TEXT, entered_by TEXT, ts TEXT)",
+        "CREATE TABLE IF NOT EXISTS learners(learner_id TEXT, school_id TEXT, class_id TEXT, district TEXT, "
+        "age INT, features TEXT, provisional INT, entered_by TEXT, ts TEXT)",
     ]
     with db_engine().begin() as c:
         for t in tables:
@@ -324,6 +327,38 @@ def ex(sql, params=()):
     s, a = _sql(sql, params)
     with db_engine().begin() as c:
         c.execute(text(s), a)
+
+
+@st.cache_data
+def district_defaults():
+    if not os.path.exists("district_defaults.csv"):
+        return None
+    return pd.read_csv("district_defaults.csv", dtype={"district": str}).set_index("district")
+
+
+def with_registered(D, S):
+    """Add learners registered through the form (stored in the database) to the demo learners."""
+    R = q("SELECT * FROM learners")
+    if not len(R):
+        return D, S
+    import json
+
+    F = pd.DataFrame([json.loads(x) for x in R.features])
+    for c in A.CATC:
+        if c in F and c != "te_district":
+            F[c] = [A.as_cat(c, v) for v in F[c]]
+    F.insert(0, "learner_id", R.learner_id.values)
+    Sc = A.score(F)
+    Sc.insert(0, "learner_id", R.learner_id.values)
+    Sc["district"] = R.district.values
+    Sc["school_id"] = R.school_id.values
+    Sc["class_id"] = R.class_id.values
+    Sc["district_name"] = Sc.district.map(dname)
+    Sc["provisional"] = R.provisional.astype(bool).values
+    Sc["registered"] = True
+    D2 = pd.concat([D, F.set_index("learner_id", drop=False)])
+    S2 = pd.concat([S, Sc], ignore_index=True)
+    return D2[~D2.index.duplicated(keep="last")], S2.drop_duplicates("learner_id", keep="last")
 
 
 def last_status(ids):
@@ -376,6 +411,11 @@ def learner_sheet(lid, D, s, user):
 </div>""",
         unsafe_allow_html=True,
     )
+    if bool(s.get("provisional", False) == True):  # noqa: E712
+        st.markdown('<div class="note">Provisional score: some answers were unknown, so typical values for the district were used. '
+                    'Complete the learner\'s details to firm it up.</div>', unsafe_allow_html=True)
+    if bool(s.get("registered", False) == True):  # noqa: E712
+        st.caption("Registered by the school. For younger learners, the score reflects the risk profile of children in similar circumstances.")
     if s.low_certainty:
         st.markdown('<div class="note">The model is less certain in this region. Use your own judgement before acting.</div>', unsafe_allow_html=True)
 
@@ -547,7 +587,101 @@ def attendance_tab(C, user):
                 st.success("Attendance saved")
 
 
+def register_tab(sch, cls, dist_name, S, user):
+    import json
+    import uuid
+
+    import angaza_register as AR
+
+    defaults = district_defaults()
+    if defaults is None:
+        st.info("Registration needs the file district_defaults.csv. Ask the administrator to add it.")
+        return
+    codes = S.loc[S.school_id == sch, "district"].dropna()
+    code = dcode(codes.iloc[0]) if len(codes) else None
+    st.markdown(f"Add a learner to **{esc(cls)}** at **{esc(sch)}**. Takes about 5 minutes. "
+                "Answer what you know; anything you skip uses typical values for the district.")
+    with st.form("register", clear_on_submit=True):
+        section("1. The learner")
+        c1, c2, c3 = st.columns(3)
+        sex = c1.radio("Sex", ["Boy", "Girl"], horizontal=True)
+        age = c2.number_input("Age", 5, 20, 10)
+        urban = c3.radio("Is the school in a town or city?", ["No", "Yes"], horizontal=True) == "Yes"
+        head_is = st.selectbox("The head of the household is the learner's…", list(AR.HEAD_IS))
+        c1, c2 = st.columns(2)
+        mother_alive = c1.radio("Is the mother alive?", list(AR.ALIVE), horizontal=True)
+        father_alive = c2.radio("Is the father alive?", list(AR.ALIVE), horizontal=True)
+        mother_home = c1.checkbox("Mother lives in the same home")
+        father_home = c2.checkbox("Father lives in the same home")
+        st.markdown("**Does the learner have difficulty…**")
+        diff = {}
+        cols = st.columns(3)
+        for i, item in enumerate(AR.DIFF_ITEMS):
+            diff[item] = cols[i % 3].selectbox(item.capitalize(), list(AR.DIFF), key="d" + str(i))
+
+        section("2. Parents and household head")
+        c1, c2 = st.columns(2)
+        parent_edu = c1.selectbox("Highest school level of either parent", list(AR.EDU), index=3)
+        head_sex = c2.radio("Head of household is", ["Male", "Female"], horizontal=True)
+        head_age = c1.number_input("Head's age (approximate)", 15, 100, 45)
+        head_edu = c2.selectbox("Head's highest school level", list(AR.EDU), index=3)
+        head_present = c1.checkbox("Head lives in the home most of the time", value=True)
+        spouse_edu = c2.selectbox("Head's spouse: highest school level (optional)", ["Skip"] + list(AR.EDU))
+
+        section("3. The home")
+        c1, c2, c3 = st.columns(3)
+        hh_size = c1.number_input("People living in the home (total)", 1, 40, 6)
+        adults = c2.number_input("Adults (18 and over)", 0, 30, 2)
+        kids05 = c3.number_input("Children under 6", 0, 20, 1)
+        kids616 = c1.number_input("Children 6–16 (not counting this learner)", 0, 20, 2)
+        old60 = c2.number_input("Adults over 60", 0, 10, 0)
+        hh_dis = c3.number_input("People with a disability", 0, 20, 0)
+        hh_orph = c1.number_input("Orphans living in the home", 0, 20, 0)
+        adults_read = c2.number_input("Adults who can read and write", 0, 30, 1)
+        adult_edu = c3.selectbox("Highest school level of any adult", list(AR.EDU), index=3)
+        y1825 = c1.number_input("People aged 18–25 (optional)", 0, 20, 0)
+        y_sec = c2.number_input("…of whom reached secondary", 0, 20, 0)
+        assets = st.multiselect("The household has (tick all that apply)", list(AR.ASSETS))
+
+        section("4. Brothers and sisters in the home")
+        c1, c2, c3 = st.columns(3)
+        s612 = c1.number_input("Aged 6–12", 0, 15, 1)
+        s612s = c1.number_input("…of whom go to school", 0, 15, 1, key="s612s")
+        s1316 = c2.number_input("Aged 13–16", 0, 15, 1)
+        s1316s = c2.number_input("…of whom go to school", 0, 15, 1, key="s1316s")
+        never = c3.number_input("Never been to school", 0, 15, 0)
+        behind = c3.number_input("2 or more classes behind (optional, -1 = don't know)", -1, 15, -1)
+        old = c1.number_input("Older brothers and sisters (17+)", 0, 15, 0)
+        old_p7 = c2.number_input("…of whom finished P7", 0, 15, 0)
+        ok = st.form_submit_button("Register learner")
+    if ok:
+        if code is None:
+            st.error("Could not tell the school's district.")
+            return
+        a = dict(sex=sex, head_is=head_is, mother_alive=mother_alive, father_alive=father_alive,
+                 mother_home=mother_home, father_home=father_home, difficulty=diff, parent_edu=parent_edu,
+                 head_sex=head_sex, head_age=head_age, head_edu=head_edu, head_present=head_present,
+                 spouse_edu=None if spouse_edu == "Skip" else spouse_edu, hh_size=hh_size, hh_adults=adults,
+                 kids_0_5=kids05, kids_6_16=kids616, elderly_60=old60, hh_disabled=hh_dis, hh_orphans=hh_orph,
+                 adults_read=min(adults_read, adults), adult_edu_max=adult_edu,
+                 youth_18_25=y1825 or None, youth_sec=min(y_sec, y1825) if y1825 else None, assets=assets,
+                 sib_6_12=s612, sib_6_12_school=min(s612s, s612), sib_13_16=s1316, sib_13_16_school=min(s1316s, s1316),
+                 sib_never=min(never, s612 + s1316), sib_behind=None if behind < 0 else min(behind, s612 + s1316),
+                 old_sib=old, old_sib_p7=min(old_p7, old))
+        row, prov, filled = AR.build_features(a, code, urban, defaults, A.FE)
+        lid = "R-" + uuid.uuid4().hex[:6].upper()
+        clean = {k: (None if isinstance(v, float) and np.isnan(v) else (v.item() if hasattr(v, "item") else v)) for k, v in row.items()}
+        ex("INSERT INTO learners VALUES (?,?,?,?,?,?,?,?,?)",
+           (lid, sch, cls, code, int(age), json.dumps(clean), int(prov), user, now()))
+        ex("INSERT INTO teacher_inputs VALUES (?,?,?,?,?,?,?,?,?)", (lid, 0, 0, int(age), 0, 0, 0, user, now()))
+        st.session_state["flash"] = (f"Learner {lid} registered" + (" with a provisional score" if prov else "") +
+                                     ". Turn off 'Show alerts only' in the first tab to see every learner.")
+        st.rerun()
+
+
 def view_teacher(D, S, user):
+    if st.session_state.get("flash"):
+        st.success(st.session_state.pop("flash"))
     src = st.sidebar.selectbox("Learners", ["Demo class", "Upload class file"])
     if src == "Upload class file":
         with open("template_learners.csv", "rb") as fh:
@@ -574,7 +708,11 @@ def view_teacher(D, S, user):
         (int((C.tier == "Critical").sum()), "critical", TIER_COLOR["Critical"]),
         (int((C.tier == "High").sum()), "high", TIER_COLOR["High"]),
     ])
-    t1, t2 = st.tabs(["Learners and actions", "Attendance"])
+    tabs = st.tabs(["Learners and actions", "Attendance"] + (["Register a learner"] if src == "Demo class" else []))
+    t1, t2 = tabs[0], tabs[1]
+    if src == "Demo class":
+        with tabs[2]:
+            register_tab(sch, cls, dist, S, user)
     with t1:
         V = C[C.alert] if st.toggle("Show alerts only", value=True) else C
         if not len(V):
@@ -768,6 +906,7 @@ module = st.sidebar.selectbox("Module", list(MODULES), index=list(MODULES).index
 user = st.sidebar.text_input("Your name", "demo user")
 st.sidebar.markdown("<hr>", unsafe_allow_html=True)
 D, S = load_demo()
+D, S = with_registered(D, S)
 MODULES[module](D, S, user)
 st.sidebar.markdown(
     '<div class="side-note">Explainable, fair AI for preventing primary school dropout in Uganda. '
