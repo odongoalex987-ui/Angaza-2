@@ -8,7 +8,6 @@ import html
 import os
 import re
 from urllib.parse import quote_plus
-import sqlite3
 import sys
 
 import pandas as pd
@@ -21,7 +20,6 @@ from angaza_core import Angaza, _key  # noqa: E402
 
 st.set_page_config(page_title="ANGAZA", page_icon="🌅", layout="wide", initial_sidebar_state="auto")
 
-DB = "angaza.db"
 TIERS = ["Critical", "High", "Review", "Lower"]
 TIER_COLOR = {"Critical": "#B42318", "High": "#C2410C", "Review": "#A16207", "Lower": "#2F7A4D"}
 STATUSES = ["open", "in progress", "done", "approved", "not possible"]
@@ -259,31 +257,73 @@ def load_demo():
     return df.set_index("learner_id", drop=False), S
 
 
+def _db_url():
+    """Hosted database if DATABASE_URL is set (Streamlit secret or environment), else the local file."""
+    url = os.environ.get("DATABASE_URL")
+    try:
+        url = st.secrets.get("DATABASE_URL", url)
+    except Exception:  # no secrets file (e.g. Colab)
+        pass
+    if url:
+        url = url.strip()
+        for prefix in ("postgres://", "postgresql://"):
+            if url.startswith(prefix):  # use the psycopg2 driver explicitly
+                url = "postgresql+psycopg2://" + url[len(prefix):]
+    return url or "sqlite:///angaza.db"
+
+
+@st.cache_resource
+def db_engine():
+    from sqlalchemy import create_engine
+
+    return create_engine(_db_url(), pool_pre_ping=True, pool_recycle=300)
+
+
+DB_KIND = "hosted database" if _db_url().startswith("postgresql") else "local file (resets when the app restarts)"
+
+
+def _sql(sql, params):
+    """Turn '?' placeholders into named ones so the same SQL runs on SQLite and PostgreSQL."""
+    parts = sql.split("?")
+    out, args = parts[0], {}
+    for i, p in enumerate(params):
+        out += f":p{i}" + parts[i + 1]
+        args[f"p{i}"] = p.item() if hasattr(p, "item") else p
+    return out, args
+
+
 def init_db():
-    with sqlite3.connect(DB) as c:
-        c.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS teacher_inputs(learner_id TEXT, absent_days INT, overage_years INT, age INT,
-                repeating INT, fees_arrears INT, lacks_materials INT, user TEXT, ts TEXT);
-            CREATE TABLE IF NOT EXISTS attendance(learner_id TEXT, date TEXT, present INT, source TEXT, user TEXT, ts TEXT);
-            CREATE TABLE IF NOT EXISTS actions_log(learner_id TEXT, action_code TEXT, status TEXT, user TEXT, ts TEXT);
-            CREATE TABLE IF NOT EXISTS outcomes(learner_id TEXT, term TEXT, outcome TEXT, user TEXT, ts TEXT);
-            """
-        )
+    from sqlalchemy import text
+
+    tables = [
+        "CREATE TABLE IF NOT EXISTS teacher_inputs(learner_id TEXT, absent_days INT, overage_years INT, age INT, "
+        "repeating INT, fees_arrears INT, lacks_materials INT, entered_by TEXT, ts TEXT)",
+        "CREATE TABLE IF NOT EXISTS attendance(learner_id TEXT, date TEXT, present INT, source TEXT, entered_by TEXT, ts TEXT)",
+        "CREATE TABLE IF NOT EXISTS actions_log(learner_id TEXT, action_code TEXT, status TEXT, entered_by TEXT, ts TEXT)",
+        "CREATE TABLE IF NOT EXISTS outcomes(learner_id TEXT, term TEXT, outcome TEXT, entered_by TEXT, ts TEXT)",
+    ]
+    with db_engine().begin() as c:
+        for t in tables:
+            c.execute(text(t))
 
 
 init_db()
 
 
 def q(sql, params=()):
-    with sqlite3.connect(DB) as c:
-        return pd.read_sql_query(sql, c, params=params)
+    from sqlalchemy import text
+
+    s, a = _sql(sql, params)
+    with db_engine().connect() as c:
+        return pd.read_sql_query(text(s), c, params=a)
 
 
 def ex(sql, params=()):
-    with sqlite3.connect(DB) as c:
-        c.execute(sql, params)
-        c.commit()
+    from sqlalchemy import text
+
+    s, a = _sql(sql, params)
+    with db_engine().begin() as c:
+        c.execute(text(s), a)
 
 
 def last_status(ids):
@@ -298,7 +338,7 @@ def last_status(ids):
 def teacher_inputs(lid):
     d = q("SELECT * FROM teacher_inputs WHERE learner_id=? ORDER BY ts DESC LIMIT 1", (lid,))
     t = d.iloc[0].to_dict() if len(d) else {}
-    a = q("SELECT COUNT(*) AS n, SUM(present = 0) AS absent FROM attendance WHERE learner_id=?", (lid,))
+    a = q("SELECT COUNT(*) AS n, SUM(CASE WHEN present = 0 THEN 1 ELSE 0 END) AS absent FROM attendance WHERE learner_id=?", (lid,))
     t["register_absent"] = int(a.absent.iat[0] or 0)
     t["register_days"] = int(a.n.iat[0] or 0)
     return t
@@ -700,6 +740,7 @@ def view_monitor(D, S, user):
         fa = pd.read_csv("fairness_audit.csv")
         st.dataframe(fa[["attribute", "group", "n", "recall", "false_alarm", "ROC_AUC"]].round(3), hide_index=True, width="stretch")
     section("School data collected")
+    st.caption(f"Records are stored in: {DB_KIND}.")
     counts = {t: int(q(f"SELECT COUNT(*) AS n FROM {t}").n.iat[0]) for t in ["attendance", "teacher_inputs", "actions_log", "outcomes"]}
     tally([(counts["attendance"], "attendance records", None), (counts["teacher_inputs"], "teacher entries", None),
            (counts["actions_log"], "action updates", None), (counts["outcomes"], "term outcomes", None)])
