@@ -1,0 +1,15 @@
+# ANGAZA API (phone app server). Model packages pinned to the same versions as the web app.
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+pyjwt==2.10.1
+pandas==2.2.3
+numpy==2.1.3
+scikit-learn==1.6.1
+scipy==1.16.3
+xgboost==3.4.1
+catboost==1.2.10
+lightgbm==4.6.0
+shap==0.52.0
+joblib==1.6.0
+sqlalchemy==2.1.4
+psycopg2-binary==2.9.13
