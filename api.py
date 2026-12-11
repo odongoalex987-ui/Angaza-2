@@ -128,8 +128,27 @@ def demo():
     S = A.score(D)
     S.insert(0, "learner_id", D.learner_id.values)
     S = S.merge(pd.read_csv("demo_roster.csv", dtype=str), on="learner_id", how="left")
+    # show schools exactly as the web app does ("Abim · School 01", not "District 2xx · School 01"),
+    # because user accounts store the school under that name
+    names = district_names()
+    S["school_id"] = [names.get(dcode(dc), f"District {dcode(dc)}") + " · " + str(sc).split(" · ")[-1]
+                      if " · " in str(sc) else str(sc) for dc, sc in zip(S.district, S.school_id)]
     S["provisional"] = False
     return D.set_index("learner_id", drop=False), S
+
+
+@lru_cache
+def district_names():
+    """District code -> name from district_names.csv (same column rules as app.py)."""
+    if not os.path.exists("district_names.csv"):
+        return {}
+    N = pd.read_csv("district_names.csv", dtype=str)
+    N.columns = [c.strip() for c in N.columns]
+    code = next((c for c in N.columns if c.lower() in ("district", "district_code", "code", "hh_district")), None)
+    name = next((c for c in ["district_name", "name", "District", "shapeName"] if c in N.columns and c != code), None)
+    if code is None or name is None:
+        return {}
+    return {dcode(c): str(n).strip().title() for c, n in zip(N[code], N[name]) if pd.notna(n)}
 
 
 def all_learners():
@@ -241,7 +260,9 @@ def class_list(class_id: Optional[str] = None, user=Depends(me)):
             learner_id=r.learner_id, class_id=r.class_id, school_id=r.school_id,
             risk=int(round(100 * r.risk)), tier=r.tier, alert=bool(r.alert),
             low_certainty=bool(r.low_certainty), provisional=bool(r.provisional),
-            reason=REASON.get(codes[0], "Check with the learner") if codes else "No concerns",
+            reason=(REASON.get(codes[0], "Check with the learner") if codes
+                    else "Several smaller risk factors" if (r.alert or r.tier in ("Critical", "High", "Review"))
+                    else "No concerns"),
             open_actions=int(sum(1 for c in codes if not ((st.learner_id == r.learner_id) & (st.action_code == c)
                                                           & (st.status == "done")).any())),
         ))
