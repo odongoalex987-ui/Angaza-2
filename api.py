@@ -286,6 +286,7 @@ def learner(learner_id: str, user=Depends(me)):
     check_learner(user, learner_id, R)
     r = scored(D, R[R.learner_id == learner_id]).iloc[0]
     row = D.loc[[learner_id]]
+    np.random.seed(42)                       # same reasons and points on every visit (permutation SHAP is random)
     act, ctx = A.explain(row, k=3)          # permutation SHAP on the deployed blend (takes a few seconds)
     plan = A.recommend(row.iloc[0], r.tier, r.alert)
     last = q("SELECT action_code, status, ts FROM actions_log WHERE learner_id=? ORDER BY ts", (learner_id,))
@@ -394,7 +395,12 @@ def register(body: LearnerUpload, user=Depends(me)):
         raise HTTPException(500, "district_defaults.csv is missing on the server.")
     A = engine()
     defaults = pd.read_csv("district_defaults.csv", dtype={"district": str}).set_index("district")
-    code = dcode(user["district"])
+    # district code of the teacher's school, as the web app does (user accounts may store a name, e.g. "Abim")
+    _, R = all_learners()
+    codes = R.loc[R.school_id == user["school_id"], "district"].dropna()
+    code = dcode(codes.iloc[0]) if len(codes) else dcode(user.get("district") or "")
+    if not re.fullmatch(r"\d+(?:\.\d+)?", str(code)):
+        raise HTTPException(400, "Could not tell your school's district. Ask the administrator to check your account.")
     done = q("SELECT learner_id, features FROM learners WHERE entered_by=?", (user["username"],))
     out = []
     for n in body.learners:
