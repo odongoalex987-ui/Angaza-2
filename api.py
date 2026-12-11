@@ -122,19 +122,18 @@ def dcode(v):
 
 @lru_cache
 def demo():
-    """Demo learners (no names) scored once at start-up, with their school and class."""
+    """Demo learners (no names): features and roster, loaded once. Nothing is scored here,
+    so start-up stays fast even on a small server; learners are scored only when someone asks for them."""
     A = engine()
-    D = A.read_csv("demo_learners.csv")
-    S = A.score(D)
-    S.insert(0, "learner_id", D.learner_id.values)
-    S = S.merge(pd.read_csv("demo_roster.csv", dtype=str), on="learner_id", how="left")
+    D = A.read_csv("demo_learners.csv").set_index("learner_id", drop=False)
+    R = pd.read_csv("demo_roster.csv", dtype=str)
     # show schools exactly as the web app does ("Abim · School 01", not "District 2xx · School 01"),
     # because user accounts store the school under that name
     names = district_names()
-    S["school_id"] = [names.get(dcode(dc), f"District {dcode(dc)}") + " · " + str(sc).split(" · ")[-1]
-                      if " · " in str(sc) else str(sc) for dc, sc in zip(S.district, S.school_id)]
-    S["provisional"] = False
-    return D.set_index("learner_id", drop=False), S
+    R["school_id"] = [names.get(dcode(dc), f"District {dcode(dc)}") + " · " + str(sc).split(" · ")[-1]
+                      if " · " in str(sc) else str(sc) for dc, sc in zip(R.district, R.school_id)]
+    R["provisional"] = False
+    return D, R[["learner_id", "school_id", "class_id", "district", "provisional"]]
 
 
 @lru_cache
@@ -152,25 +151,34 @@ def district_names():
 
 
 def all_learners():
-    """Demo learners + learners registered on the web or the phone (stored in the database)."""
+    """(features, roster) for demo learners + learners registered on the web or the phone. Not scored."""
     A = engine()
-    D, S = demo()
-    R = q("SELECT * FROM learners")
-    if not len(R):
-        return D, S
-    F = pd.DataFrame([json.loads(x) for x in R.features])
+    D, R = demo()
+    Q = q("SELECT * FROM learners")
+    if not len(Q):
+        return D, R
+    F = pd.DataFrame([{k: v for k, v in json.loads(x).items() if k != "_phone_id"} for x in Q.features])
     for c in A.CATC:
         if c in F and c != "te_district":
             F[c] = [A.as_cat(c, v) for v in F[c]]
-    F.insert(0, "learner_id", R.learner_id.values)
-    Sc = A.score(F)
-    Sc.insert(0, "learner_id", R.learner_id.values)
-    for c in ["district", "school_id", "class_id"]:
-        Sc[c] = R[c].values
-    Sc["provisional"] = R.provisional.astype(bool).values
+    F.insert(0, "learner_id", Q.learner_id.values)
+    Rq = pd.DataFrame({"learner_id": Q.learner_id.values, "school_id": Q.school_id.values, "class_id": Q.class_id.values,
+                       "district": Q.district.values, "provisional": Q.provisional.astype(bool).values})
     D2 = pd.concat([D, F.set_index("learner_id", drop=False)])
-    S2 = pd.concat([S, Sc], ignore_index=True)
-    return D2[~D2.index.duplicated(keep="last")], S2.drop_duplicates("learner_id", keep="last")
+    R2 = pd.concat([R, Rq], ignore_index=True)
+    return D2[~D2.index.duplicated(keep="last")], R2.drop_duplicates("learner_id", keep="last")
+
+
+def scored(D, R):
+    """Score only the learners in roster R (e.g. one class), not the whole demo file."""
+    if not len(R):
+        return R.assign(risk=[], tier=[], alert=[], low_certainty=[])
+    X = D.loc[R.learner_id]
+    S = engine().score(X.reset_index(drop=True))
+    out = R.reset_index(drop=True).copy()
+    for c in ["risk", "tier", "alert", "low_certainty"]:
+        out[c] = S[c].values
+    return out
 
 
 # plain-words reason for the class list (fast; the full SHAP reasons are on the learner page)
@@ -247,10 +255,11 @@ def health():
 @app.get("/class")
 def class_list(class_id: Optional[str] = None, user=Depends(me)):
     A = engine()
-    D, S = all_learners()
-    C = my_learners(user, S)
+    D, R = all_learners()
+    C = my_learners(user, R)
     if class_id:
         C = C[C.class_id == class_id]
+    C = scored(D, C)
     st = q("SELECT learner_id, action_code, status, ts FROM actions_log ORDER BY ts")
     out = []
     for r in C.itertuples():
@@ -273,9 +282,9 @@ def class_list(class_id: Optional[str] = None, user=Depends(me)):
 @app.get("/learner/{learner_id}")
 def learner(learner_id: str, user=Depends(me)):
     A = engine()
-    D, S = all_learners()
-    check_learner(user, learner_id, S)
-    r = S[S.learner_id == learner_id].iloc[0]
+    D, R = all_learners()
+    check_learner(user, learner_id, R)
+    r = scored(D, R[R.learner_id == learner_id]).iloc[0]
     row = D.loc[[learner_id]]
     act, ctx = A.explain(row, k=3)          # permutation SHAP on the deployed blend (takes a few seconds)
     plan = A.recommend(row.iloc[0], r.tier, r.alert)

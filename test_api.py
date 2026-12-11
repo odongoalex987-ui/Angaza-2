@@ -1,5 +1,5 @@
 import json, getpass, urllib.request, urllib.error
-URL = "http://127.0.0.1:8000"
+URL = "https://angaza-2.onrender.com"
 def call(path, body=None, token=None):
     req = urllib.request.Request(URL + path, data=json.dumps(body).encode() if body else None,
                                  headers={"Content-Type": "application/json", **({"Authorization": "Bearer " + token} if token else {})})
